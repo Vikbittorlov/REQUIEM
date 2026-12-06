@@ -956,28 +956,57 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
-/// Hands `late` to the texture thread, started at the first one. Without
-/// the thread the drain reads it.
+/// Hands `late` to the texture worker pool (4 threads), started at the first
+/// one. Without the pool the drain reads it.
 fn send_late(late: &Arc<Late>) {
-    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Arc<Late>>>>> = OnceLock::new();
-    let thread = THREAD.get_or_init(|| {
-        let (send, receive) = std::sync::mpsc::channel::<Arc<Late>>();
-        let work = move || {
-            crate::host::frame_thread();
-            for late in receive {
-                read_late(&late, false);
-            }
-        };
-        match std::thread::Builder::new().name("larp-textures".into()).spawn(work) {
-            Ok(_) => Some(Mutex::new(send)),
-            Err(e) => {
-                tracing::warn!("texture events: no texture thread, the drains read the textures' bytes: {e}");
-                None
+    struct Pool {
+        queue: Mutex<std::collections::VecDeque<Arc<Late>>>,
+        wake: std::sync::Condvar,
+    }
+    static POOL: OnceLock<Option<Arc<Pool>>> = OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        const WORKERS: usize = 4;
+        let pool = Arc::new(Pool {
+            queue: Mutex::new(std::collections::VecDeque::new()),
+            wake: std::sync::Condvar::new(),
+        });
+        let mut spawned = 0usize;
+        for i in 0..WORKERS {
+            let p = pool.clone();
+            let work = move || {
+                crate::host::frame_thread();
+                loop {
+                    let item = {
+                        let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(item) = q.pop_front() {
+                                break item;
+                            }
+                            q = p.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    read_late(&item, false);
+                }
+            };
+            match std::thread::Builder::new().name(format!("larp-textures-{i}")).spawn(work) {
+                Ok(_) => spawned += 1,
+                Err(e) => {
+                    tracing::warn!("texture events: could not spawn texture worker {i}: {e}");
+                }
             }
         }
+        if spawned > 0 {
+            tracing::info!(workers = spawned, "texture events: started parallel detile worker pool");
+            Some(pool)
+        } else {
+            None
+        }
     });
-    if let Some(send) = thread {
-        let _ = send.lock().unwrap_or_else(|e| e.into_inner()).send(late.clone());
+    if let Some(pool) = pool {
+        let mut q = pool.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.push_back(late.clone());
+        drop(q);
+        pool.wake.notify_one();
     }
 }
 
@@ -2295,16 +2324,21 @@ pub(crate) fn record_as_made(handle: u64) {
     }
 }
 
-/// After the drain made the due slot at `handle` again: one still due was
-/// not made (no shader-visible heap has the handle: every other making
-/// ends the hold), and the hold is given up.
-pub(crate) fn tried(handle: u64) {
+/// Batch version of `tried`: acquires `HELD` once for all due handles in a
+/// submission drain instead of locking per handle.
+pub(crate) fn tried_batch(handles: &[u64]) {
     let mut held = held();
-    if held.get(&handle).is_some_and(|h| h.due)
-        && let Some(h) = held.remove(&handle)
-    {
-        HOLDING.fetch_sub(1, Relaxed);
-        h.given_up(GAVE_UP_NOT_MADE);
+    let mut removed = 0u64;
+    for &handle in handles {
+        if held.get(&handle).is_some_and(|h| h.due)
+            && let Some(h) = held.remove(&handle)
+        {
+            removed += 1;
+            h.given_up(GAVE_UP_NOT_MADE);
+        }
+    }
+    if removed > 0 {
+        HOLDING.fetch_sub(removed, Relaxed);
     }
 }
 
