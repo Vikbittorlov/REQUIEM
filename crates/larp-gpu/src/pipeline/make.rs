@@ -666,7 +666,16 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
             BudgetedWait::DefaultPath => {
                 if waits_for_all() {
-                    wait_for(p, frame);
+                    // Keep synchronous waits for every compute and skin-bake
+                    // pipeline (`lasting()`) and during initial world load
+                    // (< 120 gameplay frames) so one-shot setup passes never
+                    // drop. Once the world is loaded, non-lasting graphics
+                    // pipelines build asynchronously on the background workers
+                    // so driving/exploring never stalls for seconds.
+                    let async_ok = !p.lasting() && world_loaded();
+                    if !async_ok {
+                        wait_for(p, frame);
+                    }
                 } else {
                     wait(p, frame);
                     if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
@@ -733,6 +742,19 @@ fn quad_variant_waits() -> bool {
 fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
     let ms = raw?.trim().parse::<u64>().ok()?;
     (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// Gameplay frames (>= 500 draws) rendered so far. Once the world has
+/// finished loading (120 gameplay frames), all non-lasting graphics pipelines
+/// build asynchronously on background workers instead of stalling gameplay.
+static GAMEPLAY_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn note_gameplay_frames(frames: u64) {
+    GAMEPLAY_FRAMES.fetch_add(frames, Ordering::Relaxed);
+}
+
+fn world_loaded() -> bool {
+    GAMEPLAY_FRAMES.load(Ordering::Relaxed) >= 120
 }
 
 /// Opt-in per-frame wait budget (`LARP_PIPELINE_WAIT_MS=<ms>`) for

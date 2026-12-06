@@ -1087,6 +1087,10 @@ pub(crate) fn live_quads_report() {
     );
 }
 
+pub(crate) fn note_gameplay_frames(frames: u64) {
+    make::note_gameplay_frames(frames);
+}
+
 #[cfg(test)]
 mod stream_tests {
     use super::{subobject_data_size, subobject_end};
