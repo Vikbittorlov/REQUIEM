@@ -3665,32 +3665,97 @@ pub(crate) fn take() -> Option<Drained> {
     }
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
+    // On <= 8 GB cards in steady gameplay, pace texture-event uploads to at
+    // most 32 MiB per frame so a 250+ MB streaming burst does not stall WDDM
+    // MakeResident inside a single ExecuteCommandLists for 250+ ms.
+    const DRAIN_FRAME_BUDGET: u64 = 32 << 20;
+    static DRAIN_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+    static DRAIN_FRAME_BYTES: AtomicU64 = AtomicU64::new(0);
+    let pace = crate::cardmem::figures().is_some_and(|f| f.budget < (10 << 30))
+        && crate::pipeline::world_loaded();
+    let frame = crate::frame::current();
+    if pace && DRAIN_FRAME.swap(frame, Relaxed) != frame {
+        DRAIN_FRAME_BYTES.store(0, Relaxed);
+    }
+
     // Every upload that waits has its bytes before it leaves the queue,
     // where a release of its memory still finds it: the drain reads those
     // the texture thread has not reached, and waits for the one it is in.
     let (pending, mirrors, unbind) = loop {
-        let unread: Vec<Arc<Late>> = with_queue(|q| {
-            let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
-            q.uploads.iter().filter(unread).map(|p| p.late.clone()).collect()
+        let spent = if pace { DRAIN_FRAME_BYTES.load(Relaxed) } else { 0 };
+        let remaining = if pace { DRAIN_FRAME_BUDGET.saturating_sub(spent) } else { u64::MAX };
+        let (unread, cap_n) = with_queue(|q| {
+            let cap_n = if !pace {
+                q.uploads.len()
+            } else if remaining == 0 {
+                0
+            } else {
+                let mut acc = 0u64;
+                let mut n = 0usize;
+                for p in &q.uploads {
+                    let sz = (p.late.shape.size as u64).max(1);
+                    if n > 0 && acc.saturating_add(sz) > remaining {
+                        break;
+                    }
+                    acc = acc.saturating_add(sz);
+                    n += 1;
+                    if acc >= remaining {
+                        break;
+                    }
+                }
+                n
+            };
+            let unread: Vec<Arc<Late>> = q.uploads[..cap_n]
+                .iter()
+                .filter(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading))
+                .map(|p| p.late.clone())
+                .collect();
+            (unread, cap_n)
         });
         for late in &unread {
             read_late(late, true);
         }
         let taken = with_queue(|q| {
-            if q.uploads.iter().any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading)) {
+            let take_n = cap_n.min(q.uploads.len());
+            if q.uploads[..take_n]
+                .iter()
+                .any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading))
+            {
                 return None;
             }
-            if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() {
+            if take_n == 0 && q.unbind.is_empty() && !(q.uploads.is_empty() && !q.mirrors.is_empty()) {
                 return Some(None);
             }
-            q.bytes = 0;
-            Some(Some((std::mem::take(&mut q.uploads), std::mem::take(&mut q.mirrors), std::mem::take(&mut q.unbind))))
+            let pending: Vec<Pending> = if take_n == q.uploads.len() {
+                q.bytes = 0;
+                std::mem::take(&mut q.uploads)
+            } else {
+                let mut batch_counted = 0u64;
+                for p in &q.uploads[..take_n] {
+                    if let Bytes::Read(_, c) = *p.late.state() {
+                        batch_counted = batch_counted.saturating_add(c);
+                    }
+                }
+                q.bytes = q.bytes.saturating_sub(batch_counted);
+                q.uploads.drain(..take_n).collect()
+            };
+            let unbind = std::mem::take(&mut q.unbind);
+            let mirrors = if q.uploads.is_empty() {
+                std::mem::take(&mut q.mirrors)
+            } else {
+                Vec::new()
+            };
+            Some(Some((pending, mirrors, unbind)))
         });
         match taken {
             Some(taken) => break taken?,
             None => continue,
         }
     };
+    if pace && !pending.is_empty() {
+        let batch_bytes: u64 = pending.iter().map(|p| p.late.shape.size as u64).sum();
+        DRAIN_FRAME_BYTES.fetch_add(batch_bytes, Relaxed);
+    }
     add(DRAINS, 1);
     let mut uploads = Vec::with_capacity(pending.len());
     #[cfg(feature = "diagnostics")]
