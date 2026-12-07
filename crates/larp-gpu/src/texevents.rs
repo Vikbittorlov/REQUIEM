@@ -975,10 +975,7 @@ fn send_late(late: &Arc<Late>) {
         for i in 0..workers {
             let p = pool.clone();
             let work = move || {
-                // Deliberately do NOT call `host::frame_thread()` here:
-                // boosting multiple parallel detile workers to ABOVE_NORMAL
-                // starves the game update and XMA audio threads during heavy
-                // streaming bursts on 8-core CPUs.
+                crate::host::frame_thread();
                 loop {
                     let item = {
                         let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
