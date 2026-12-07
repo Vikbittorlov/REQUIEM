@@ -1091,6 +1091,10 @@ pub(crate) fn note_gameplay_frames(frames: u64) {
     make::note_gameplay_frames(frames);
 }
 
+pub(crate) fn note_non_gameplay_window() {
+    make::note_non_gameplay_window();
+}
+
 pub(crate) fn world_loaded() -> bool {
     make::world_loaded()
 }
