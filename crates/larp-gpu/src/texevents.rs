@@ -965,16 +965,20 @@ fn send_late(late: &Arc<Late>) {
     }
     static POOL: OnceLock<Option<Arc<Pool>>> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
-        const WORKERS: usize = 4;
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let workers = (logical / 4).clamp(2, 4);
         let pool = Arc::new(Pool {
             queue: Mutex::new(std::collections::VecDeque::new()),
             wake: std::sync::Condvar::new(),
         });
         let mut spawned = 0usize;
-        for i in 0..WORKERS {
+        for i in 0..workers {
             let p = pool.clone();
             let work = move || {
-                crate::host::frame_thread();
+                // Deliberately do NOT call `host::frame_thread()` here:
+                // boosting multiple parallel detile workers to ABOVE_NORMAL
+                // starves the game update and XMA audio threads during heavy
+                // streaming bursts on 8-core CPUs.
                 loop {
                     let item = {
                         let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());

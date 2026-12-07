@@ -2067,7 +2067,7 @@ fn workers() -> bool {
         let mut running = false;
         let (steady, while_held) = worker_count();
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let post_load_cap = (logical / 4).clamp(2, 4).min(steady);
+        let post_load_cap = (logical / 4).clamp(2, 6).min(steady);
         for i in 0..while_held {
             let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
             if let Some(stack) = worker_stack() {
