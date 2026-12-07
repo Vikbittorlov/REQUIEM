@@ -3723,7 +3723,7 @@ pub(crate) fn take() -> Option<Drained> {
             {
                 return None;
             }
-            if take_n == 0 && q.unbind.is_empty() && !(q.uploads.is_empty() && !q.mirrors.is_empty()) {
+            if take_n == 0 && q.unbind.is_empty() && q.mirrors.is_empty() {
                 return Some(None);
             }
             let pending: Vec<Pending> = if take_n == q.uploads.len() {
@@ -3740,11 +3740,7 @@ pub(crate) fn take() -> Option<Drained> {
                 q.uploads.drain(..take_n).collect()
             };
             let unbind = std::mem::take(&mut q.unbind);
-            let mirrors = if q.uploads.is_empty() {
-                std::mem::take(&mut q.mirrors)
-            } else {
-                Vec::new()
-            };
+            let mirrors = std::mem::take(&mut q.mirrors);
             Some(Some((pending, mirrors, unbind)))
         });
         match taken {
