@@ -1096,6 +1096,13 @@ pub fn landed(into: Destination, ok: bool) {
             return;
         }
         Work::Change { id, shape, hosted, new, cpu, image, origin } => {
+            // Pre-create the host texture here on the IO completion thread
+            // (outside `MIPS` and `Host::submit`) so `Host::mips_send` never
+            // stalls the submit thread on D3D12MA / CreateHeap for streamed
+            // mip upgrades.
+            if hosted.made().is_none() {
+                let _ = hosted.texture(crate::texevents::Maker::Thread);
+            }
             let image = shifted_image(image);
             let d = detile(&shape, &hosted, new, b.offset, bytes, cpu, image.as_ref(), DETILED_BYTES, kept_check());
             (id, d, shape, new, origin)
