@@ -1,0 +1,22 @@
+﻿{
+    "name": "REQUIEM NVIDIA 6GB",
+    "stream_budget_mb": 2200,
+    "upscaler_sharpening": 0.2,
+    "environment": {
+        "LARP_RESOLUTION": "1280x720",
+        "LARP_UPSCALER": "dlss",
+        "LARP_UPSCALER_SCALE": "quality",
+        "LARP_DLSS_PRESET": "M",
+        "LARP_TEXTURE_DETAIL": "full",
+        "LARP_FRAME_RATE": "30",
+        "LARP_PRELOAD_THREADS": "6",
+        "LARP_FRAME_GENERATION": "off",
+        "LARP_REFLEX": "off",
+        "LARP_FIRST_PERSON": "off",
+        "LARP_MOTION_BLUR": "off",
+        "LARP_CONTROLS": "pad",
+        "LARP_PROMPTS": "playstation",
+        "LARP_DISPLAY_MODE": "borderless",
+        "LARP_D3D12_DRED": "1"
+    }
+}
